@@ -64,5 +64,8 @@ public class ChatMessage extends TenantEntity {
      */
     private String remark;
 
-
+    /**
+     * 思维链
+     */
+    private String thinking;
 }

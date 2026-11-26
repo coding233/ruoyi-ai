@@ -77,7 +77,13 @@ public class ChatModelServiceImpl implements IChatModelService {
     @Override
     public TableDataInfo<ChatModelVo> queryPageList(ChatModelBo bo, PageQuery pageQuery) {
         LambdaQueryWrapper<ChatModel> lqw = buildQueryWrapper(bo);
-        Page<ChatModelVo> result = baseMapper.selectVoPage(pageQuery.build(), lqw);
+        Page<ChatModelVo> result;
+        try{
+            result = baseMapper.selectVoPage(pageQuery.build(), lqw);
+        } catch (Exception e) {
+            e.printStackTrace();
+            throw new RuntimeException(e);
+        }
         return TableDataInfo.build(result);
     }
 

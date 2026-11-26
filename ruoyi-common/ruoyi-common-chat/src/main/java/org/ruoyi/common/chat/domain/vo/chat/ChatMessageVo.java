@@ -73,5 +73,9 @@ public class ChatMessageVo implements Serializable {
     @ExcelProperty(value = "备注")
     private String remark;
 
+    /**
+     * 思维链
+     */
+    private String thinking;
 
 }

@@ -95,4 +95,16 @@ public interface IChatMessageService {
      * @param modelName 模型名称
      */
     void saveChatMessage(Long userId, Long sessionId, String content, String role, String modelName);
+
+    /**
+     * 保存聊天消息（含深度思考思维链）
+     *
+     * @param userId    用户ID
+     * @param sessionId 会话ID
+     * @param content   消息内容
+     * @param role      角色类型
+     * @param modelName 模型名称
+     * @param thinking  思维链内容，非思考消息传 null
+     */
+    void saveChatMessage(Long userId, Long sessionId, String content, String role, String modelName, String thinking);
 }

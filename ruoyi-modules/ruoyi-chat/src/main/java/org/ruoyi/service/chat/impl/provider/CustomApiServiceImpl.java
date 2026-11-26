@@ -19,6 +19,7 @@ import org.springframework.stereotype.Service;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 自定义 API 服务调用
@@ -57,14 +58,24 @@ public class CustomApiServiceImpl implements AbstractChatService {
         if (HarnessModelPolicy.isDoubao(chatModelVo.getModelName())) {
             return buildDoubaoStreamingModel(chatModelVo, chatRequest, baseUrl);
         }
-        return OpenAiStreamingChatModel.builder()
+        boolean thinkingEnabled = chatRequest != null && Boolean.TRUE.equals(chatRequest.getEnableThinking());
+        var builder = OpenAiStreamingChatModel.builder()
             .baseUrl(baseUrl)
             .apiKey(chatModelVo.getApiKey())
             .modelName(chatModelVo.getModelName())
             .timeout(DEFAULT_TIMEOUT)
             .listeners(List.of(new MyChatModelListener()))
-            .returnThinking(Boolean.TRUE.equals(chatRequest.getEnableThinking()))
-            .build();
+            .returnThinking(thinkingEnabled);
+        // DeepSeek 经 custom_api 接入时，上游需显式 thinking 参数才会输出 reasoning_content，
+        // 仅设置 SDK 的 returnThinking 只会「能解析」而不会「触发」思维链。
+        if (thinkingEnabled && isDeepSeekModel(chatModelVo.getModelName())) {
+            builder.customParameters(Map.of("thinking", Map.of("type", "enabled")));
+        }
+        return builder.build();
+    }
+
+    private boolean isDeepSeekModel(String modelName) {
+        return modelName != null && modelName.toLowerCase().contains("deepseek");
     }
 
     private StreamingChatModel buildDoubaoStreamingModel(ChatModelVo chatModelVo,

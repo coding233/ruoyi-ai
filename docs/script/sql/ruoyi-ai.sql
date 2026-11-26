@@ -69,6 +69,7 @@ CREATE TABLE `chat_message`  (
                                  `session_id` bigint NULL DEFAULT NULL COMMENT '会话id',
                                  `user_id` bigint NOT NULL COMMENT '用户id',
                                  `content` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NULL COMMENT '消息内容',
+                                 `thinking` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NULL COMMENT '思维链内容（深度思考模式）',
                                  `role` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NULL DEFAULT NULL COMMENT '对话角色',
                                  `total_tokens` int NULL DEFAULT 0 COMMENT '累计 Tokens',
                                  `model_name` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NULL DEFAULT NULL COMMENT '模型名称',
@@ -85,8 +86,8 @@ CREATE TABLE `chat_message`  (
 -- ----------------------------
 -- Records of chat_message
 -- ----------------------------
-INSERT INTO `chat_message` VALUES (2076944340894203905, 2076944338398593026, 1, '你好', 'user', 0, 'deepseek-v4-flash', 103, 1, '2026-07-14 16:18:13', 1, '2026-07-14 16:18:13', NULL, 0);
-INSERT INTO `chat_message` VALUES (2076944348947267585, 2076944338398593026, 1, '你好！有什么可以帮你的吗？', 'assistant', 0, 'deepseek-v4-flash', -1, -1, '2026-07-14 16:18:15', -1, '2026-07-14 16:18:15', NULL, 0);
+INSERT INTO `chat_message` VALUES (2076944340894203905, 2076944338398593026, 1, '你好', NULL, 'user', 0, 'deepseek-v4-flash', 103, 1, '2026-07-14 16:18:13', 1, '2026-07-14 16:18:13', NULL, 0);
+INSERT INTO `chat_message` VALUES (2076944348947267585, 2076944338398593026, 1, '你好！有什么可以帮你的吗？', NULL, 'assistant', 0, 'deepseek-v4-flash', -1, -1, '2026-07-14 16:18:15', -1, '2026-07-14 16:18:15', NULL, 0);
 
 -- ----------------------------
 -- Table structure for chat_model

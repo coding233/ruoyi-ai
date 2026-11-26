@@ -807,6 +807,7 @@ public class ChatServiceFacade implements IChatService {
         return new StreamingChatResponseHandler() {
 
             private final StringBuilder messageBuffer = new StringBuilder();
+            private final StringBuilder thinkingBuffer = new StringBuilder();
             private final AtomicBoolean terminal = new AtomicBoolean();
 
             @Override
@@ -818,7 +819,9 @@ public class ChatServiceFacade implements IChatService {
 
             @Override
             public void onPartialThinking(PartialThinking partialThinking) {
-                if (terminal.get()) return;
+                if (terminal.get() || partialThinking == null || partialThinking.text() == null) return;
+                // 一边推送给前端实时展示，一边累计入库，保证刷新后仍可回显思维链
+                thinkingBuffer.append(partialThinking.text());
                 SseMessageUtils.sendReasoning(sessionId, partialThinking.text());
             }
 
@@ -828,12 +831,14 @@ public class ChatServiceFacade implements IChatService {
                 try {
                     String fullMessage = messageBuffer.toString();
                     if (StringUtils.isNotBlank(fullMessage)) {
+                        String thinking = thinkingBuffer.length() == 0 ? null : thinkingBuffer.toString();
                         chatMessageService.saveChatMessage(
                             chatRequest.getUserId(),
                             chatRequest.getSessionId(),
                             fullMessage,
                             RoleType.ASSISTANT.getName(),
-                            chatRequest.getModel()
+                            chatRequest.getModel(),
+                            thinking
                         );
                     } else {
                         throw new IllegalStateException("Model completed without text content");
