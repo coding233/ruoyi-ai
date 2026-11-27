@@ -113,4 +113,8 @@ public class ChatRequest {
      */
     private List<ChatMessage> contextMessages;
 
+    /**
+     * 是否启用联网搜索
+     */
+    private Boolean webSearch = false;
 }

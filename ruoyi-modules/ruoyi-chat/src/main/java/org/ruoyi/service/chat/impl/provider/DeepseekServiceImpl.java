@@ -16,6 +16,7 @@ import org.ruoyi.service.chat.AbstractChatService;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -39,9 +40,10 @@ public class DeepseekServiceImpl implements AbstractChatService {
     @Override
     public ChatModel buildChatModel(ChatModelVo model, ChatRequest request) {
         boolean thinking = Boolean.TRUE.equals(request.getEnableThinking());
+        boolean webSearch = Boolean.TRUE.equals(request.getWebSearch());
         var builder = OpenAiChatModel.builder().baseUrl(model.getApiHost()).apiKey(model.getApiKey())
             .modelName(model.getModelName()).listeners(List.of(new MyChatModelListener()))
-            .customParameters(thinkingParameters(thinking)).returnThinking(thinking)
+            .customParameters(customParameters(thinking, webSearch)).returnThinking(thinking)
             .sendThinking(thinking || Boolean.TRUE.equals(request.getReplayThinking()))
             .timeout(Duration.ofMinutes(3)).maxRetries(0);
         if (thinking) builder.reasoningEffort("high");
@@ -51,6 +53,7 @@ public class DeepseekServiceImpl implements AbstractChatService {
     @Override
     public StreamingChatModel buildStreamingChatModel(ChatModelVo chatModelVo, ChatRequest chatRequest) {
         boolean thinkingEnabled = Boolean.TRUE.equals(chatRequest.getEnableThinking());
+        boolean webSearchEnabled = Boolean.TRUE.equals(chatRequest.getWebSearch());
         boolean replayThinking = thinkingEnabled
             || Boolean.TRUE.equals(chatRequest.getReplayThinking());
         var builder = OpenAiStreamingChatModel.builder()
@@ -58,7 +61,7 @@ public class DeepseekServiceImpl implements AbstractChatService {
             .apiKey(chatModelVo.getApiKey())
             .modelName(chatModelVo.getModelName())
             .listeners(List.of(new MyChatModelListener()))
-            .customParameters(thinkingParameters(thinkingEnabled))
+            .customParameters(customParameters(thinkingEnabled, webSearchEnabled))
             .returnThinking(thinkingEnabled)
             // DeepSeek requires reasoning_content on every later tool-bearing request.
             .sendThinking(replayThinking)
@@ -70,8 +73,21 @@ public class DeepseekServiceImpl implements AbstractChatService {
         return builder.build();
     }
 
-    static Map<String, Object> thinkingParameters(boolean enabled) {
-        return Map.of("thinking", Map.of("type", enabled ? "enabled" : "disabled"));
+    /**
+     * DeepSeek 服务端工具参数。thinking 始终显式下发（关闭时也发 disabled），
+     * 联网工具仅在开关打开时声明，是否真正搜索由模型自主判断。
+     * 工具需同时带 type 与 name，字段写法与 DeepSeek 官方文档保持一致。
+     */
+    static Map<String, Object> customParameters(boolean thinking, boolean webSearch) {
+        Map<String, Object> parameters = new HashMap<>();
+        parameters.put("thinking", Map.of("type", thinking ? "enabled" : "disabled"));
+        if (webSearch) {
+            parameters.put("tools", List.of(
+                Map.of("type", "deepseek_web_search", "name", "deepseek_web_search"),
+                Map.of("type", "deepseek_read_url", "name", "deepseek_read_url")
+            ));
+        }
+        return parameters;
     }
 
 
