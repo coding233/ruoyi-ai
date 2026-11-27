@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.annotation.JsonSerialize;
 import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
 import dev.langchain4j.data.message.ChatMessage;
 import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.Size;
 import lombok.Data;
 import org.ruoyi.common.chat.domain.vo.chat.ChatModelVo;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
@@ -37,6 +38,13 @@ public class ChatRequest {
      */
     @NotEmpty(message = "对话消息不能为空")
     private String content;
+
+    /**
+     * 聊天附件 file_id 列表。由 /chat/file/upload 上传后返回，
+     * 对话请求中以 DeepSeek file 内容块的形式随用户消息一起发送（最多 20 个）。
+     */
+    @Size(max = 20, message = "单次对话最多引用 20 个文档")
+    private List<String> fileIds;
 
     /**
      * 工作流请求体

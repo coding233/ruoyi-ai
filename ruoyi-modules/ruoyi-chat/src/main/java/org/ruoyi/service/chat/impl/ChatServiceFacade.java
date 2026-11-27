@@ -1,12 +1,15 @@
 package org.ruoyi.service.chat.impl;
 
 import cn.dev33.satoken.stp.StpUtil;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.langchain4j.agentic.AgenticServices;
 import dev.langchain4j.agentic.supervisor.SupervisorAgent;
 import dev.langchain4j.agentic.supervisor.SupervisorResponseStrategy;
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.ChatMessage;
+import dev.langchain4j.data.message.PdfFileContent;
 import dev.langchain4j.data.message.SystemMessage;
+import dev.langchain4j.data.message.TextContent;
 import dev.langchain4j.data.message.UserMessage;
 import dev.langchain4j.memory.chat.MessageWindowChatMemory;
 import dev.langchain4j.model.chat.ChatModel;
@@ -56,6 +59,7 @@ import org.ruoyi.common.trace.core.TraceStreamSpan;
 import org.ruoyi.common.trace.domain.TraceNode;
 import org.ruoyi.common.trace.domain.TraceRun;
 import org.ruoyi.common.trace.service.TraceRecordService;
+import org.ruoyi.enums.ChatModeType;
 import org.ruoyi.domain.bo.vector.QueryVectorBo;
 import org.ruoyi.domain.vo.agent.AgentVo;
 import org.ruoyi.domain.vo.knowledge.KnowledgeInfoVo;
@@ -67,6 +71,7 @@ import org.ruoyi.service.chat.AbstractChatService;
 import org.ruoyi.service.chat.ChatSessionOwnershipGuard;
 import org.ruoyi.service.chat.IChatMessageService;
 import org.ruoyi.service.chat.impl.memory.PersistentChatMemoryStore;
+import org.ruoyi.service.chat.impl.provider.deepseek.DeepSeekFileContent;
 import org.ruoyi.service.knowledge.IKnowledgeInfoService;
 import org.ruoyi.service.retrieval.KnowledgeRetrievalService;
 import org.ruoyi.service.knowledge.retriever.CustomVectorRetriever;
@@ -101,6 +106,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class ChatServiceFacade implements IChatService {
 
     private static final Integer DEFAULT_MAX_MESSAGES = 20;
+
+    private static final ObjectMapper FILE_REMARK_MAPPER = new ObjectMapper();
 
     static final String SAFE_CHAT_ERROR_MESSAGE = "对话处理失败，请稍后重试";
 
@@ -156,6 +163,9 @@ public class ChatServiceFacade implements IChatService {
 
         // 工作流模式。工作流引擎负责创建并持有自己的 SSE，必须在普通聊天连接创建前路由。
         if (workflowMode) {
+            if (chatRequest.getFileIds() != null && !chatRequest.getFileIds().isEmpty()) {
+                throw new IllegalArgumentException("文件解析暂不支持工作流模式，请使用普通对话");
+            }
             chatMessageService.saveChatMessage(
                 userId,
                 chatRequest.getSessionId(),
@@ -196,12 +206,17 @@ public class ChatServiceFacade implements IChatService {
         if (chatModelVo == null) {
             throw new IllegalArgumentException("模型不存在");
         }
+        // 文件解析依赖 DeepSeek Files API 的 file 内容块，智能体模式使用通用 OpenAI 序列化器，暂不支持。
+        boolean fileParsingSupported = agentVo == null && supportsFileParsing(chatModelVo);
+        if (chatRequest.getFileIds() != null && !chatRequest.getFileIds().isEmpty() && !fileParsingSupported) {
+            throw new IllegalArgumentException("文件解析仅支持 DeepSeek 模型的普通对话模式");
+        }
 
         // 对话和智能体模式共用按会话隔离的 SSE。
         SseEmitter emitter = sseEmitterManager.connect(String.valueOf(chatRequest.getSessionId()));
 
         // 构建上下文消息列表（系统提示词 + 历史消息 + 当前用户消息）
-        List<ChatMessage> contextMessages = buildContextMessages(chatRequest, agentVo);
+        List<ChatMessage> contextMessages = buildContextMessages(chatRequest, agentVo, fileParsingSupported);
 
         chatRequest.setEmitter(emitter);
         chatRequest.setUserId(userId);
@@ -209,8 +224,9 @@ public class ChatServiceFacade implements IChatService {
         chatRequest.setChatModelVo(chatModelVo);
         chatRequest.setContextMessages(contextMessages);
 
-        // 保存用户消息
-        chatMessageService.saveChatMessage(userId, chatRequest.getSessionId(), chatRequest.getContent(), RoleType.USER.getName(), chatRequest.getModel());
+        // 保存用户消息；file_id 写入 remark，供后续轮次还原上下文（历史消息中的文档仍保留在模型上下文里）
+        chatMessageService.saveChatMessage(userId, chatRequest.getSessionId(), chatRequest.getContent(),
+            RoleType.USER.getName(), chatRequest.getModel(), null, serializeFileIds(chatRequest.getFileIds()));
 
         TraceRunHandle traceRun = startRagTraceRun(chatRequest, userId);
 
@@ -612,7 +628,8 @@ public class ChatServiceFacade implements IChatService {
      * @param agentVo     智能体配置（可为 null）
      * @return 上下文消息列表
      */
-    private List<ChatMessage> buildContextMessages(ChatRequest chatRequest, AgentVo agentVo) {
+    private List<ChatMessage> buildContextMessages(ChatRequest chatRequest, AgentVo agentVo,
+                                                    boolean fileParsingSupported) {
         List<ChatMessage> messages = new ArrayList<>();
 
         // 0. 智能体自定义系统提示词（普通对话今天无 SystemMessage，这里新增注入点）
@@ -626,16 +643,90 @@ public class ChatServiceFacade implements IChatService {
             if (memory != null) {
                 List<ChatMessage> historicalMessages = memory.messages();
                 if (historicalMessages != null && !historicalMessages.isEmpty()) {
-                    messages.addAll(historicalMessages);
+                    // DeepSeek 限制每个请求最多引用 20 个文档。从最近的轮次往前保留，超出预算的历史文档降级为纯文本。
+                    int budget = DeepSeekFileContent.MAX_FILES_PER_REQUEST
+                        - (chatRequest.getFileIds() == null ? 0 : chatRequest.getFileIds().size());
+                    List<ChatMessage> kept = new ArrayList<>(historicalMessages.size());
+                    for (int i = historicalMessages.size() - 1; i >= 0; i--) {
+                        ChatMessage historical = historicalMessages.get(i);
+                        int count = fileParsingSupported ? fileIdsOf(historical).size() : 0;
+                        if (count > budget) {
+                            kept.add(stripFileContents(historical));
+                        } else {
+                            budget -= count;
+                            kept.add(historical);
+                        }
+                    }
+                    for (int i = kept.size() - 1; i >= 0; i--) {
+                        messages.add(kept.get(i));
+                    }
                     log.debug("已加载 {} 条历史消息用于会话 {}", historicalMessages.size(), chatRequest.getSessionId());
                 }
             }
         }
 
-        // 2. 添加当前用户消息（放在最后；RAG 增强在 handleAgentChat 中统一执行，避免重复检索）
-        messages.add(UserMessage.userMessage(chatRequest.getContent()));
+        // 2. 添加当前用户消息（放在最后；RAG 增强在 handleModelChat 中统一执行，避免重复检索）
+        messages.add(buildUserMessage(chatRequest.getContent(),
+            fileParsingSupported ? chatRequest.getFileIds() : null));
 
         return messages;
+    }
+
+    /** 构造带文件占位块的用户消息；无文件时退化为纯文本消息。 */
+    private static UserMessage buildUserMessage(String text, List<String> fileIds) {
+        if (fileIds == null || fileIds.isEmpty()) {
+            return UserMessage.userMessage(text);
+        }
+        List<dev.langchain4j.data.message.Content> parts = new ArrayList<>(fileIds.size() + 1);
+        parts.add(TextContent.from(text));
+        for (String fileId : fileIds) {
+            if (StringUtils.isNotBlank(fileId)) {
+                parts.add(DeepSeekFileContent.placeholder(fileId));
+            }
+        }
+        return parts.size() == 1 ? UserMessage.userMessage(text) : UserMessage.from(parts);
+    }
+
+    /** 非文件解析模式下移除历史消息里的文件占位块，避免其他模型收到无法识别的内容块。 */
+    private static ChatMessage stripFileContents(ChatMessage message) {
+        if (!(message instanceof UserMessage userMessage) || userMessage.contents().stream()
+            .noneMatch(c -> c instanceof PdfFileContent)) {
+            return message;
+        }
+        List<dev.langchain4j.data.message.Content> parts = userMessage.contents().stream()
+            .filter(c -> !(c instanceof PdfFileContent))
+            .toList();
+        return parts.isEmpty() ? UserMessage.from("") : UserMessage.from(parts);
+    }
+
+    /** 从用户消息中提取文件占位块对应的 file_id。 */
+    private static List<String> fileIdsOf(ChatMessage message) {
+        if (!(message instanceof UserMessage userMessage)) {
+            return List.of();
+        }
+        return userMessage.contents().stream()
+            .filter(PdfFileContent.class::isInstance)
+            .map(PdfFileContent.class::cast)
+            .map(DeepSeekFileContent::fileIdOf)
+            .filter(StringUtils::isNotBlank)
+            .toList();
+    }
+
+    private static boolean supportsFileParsing(ChatModelVo modelVo) {
+        return modelVo != null && ChatModeType.DEEP_SEEK.getCode().equalsIgnoreCase(modelVo.getProviderCode());
+    }
+
+    /** 把 file_id 列表序列化到消息 remark 字段，用于多轮对话还原文档引用。 */
+    private static String serializeFileIds(List<String> fileIds) {
+        if (fileIds == null || fileIds.isEmpty()) {
+            return null;
+        }
+        try {
+            return FILE_REMARK_MAPPER.writeValueAsString(fileIds);
+        } catch (Exception e) {
+            log.warn("序列化聊天附件 file_id 失败: {}", e.getMessage());
+            return null;
+        }
     }
 
     /**
@@ -646,7 +737,8 @@ public class ChatServiceFacade implements IChatService {
         String augmentedInput = augmentAgentInput(chatRequest, null);
         int lastIndex = messages.size() - 1;
         if (lastIndex >= 0 && messages.get(lastIndex) instanceof UserMessage) {
-            messages.set(lastIndex, UserMessage.userMessage(augmentedInput));
+            // RAG 增强只改写文本部分，文件占位块必须保留，否则文档不会随请求发给模型。
+            messages.set(lastIndex, buildUserMessage(augmentedInput, fileIdsOf(messages.get(lastIndex))));
         }
         return messages;
     }

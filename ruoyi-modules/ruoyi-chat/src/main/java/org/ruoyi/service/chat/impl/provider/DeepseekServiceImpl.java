@@ -13,6 +13,7 @@ import org.ruoyi.enums.ChatModeType;
 import org.ruoyi.observability.ChatModelListenerProvider;
 import org.ruoyi.observability.MyChatModelListener;
 import org.ruoyi.service.chat.AbstractChatService;
+import org.ruoyi.service.chat.impl.provider.deepseek.DeepSeekFileBlockHttpClient;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
@@ -45,6 +46,7 @@ public class DeepseekServiceImpl implements AbstractChatService {
             .modelName(model.getModelName()).listeners(List.of(new MyChatModelListener()))
             .customParameters(customParameters(thinking, webSearch)).returnThinking(thinking)
             .sendThinking(thinking || Boolean.TRUE.equals(request.getReplayThinking()))
+            .httpClientBuilder(new DeepSeekFileBlockHttpClient.Builder())
             .timeout(Duration.ofMinutes(3)).maxRetries(0);
         if (thinking) builder.reasoningEffort("high");
         return builder.build();
@@ -66,6 +68,8 @@ public class DeepseekServiceImpl implements AbstractChatService {
             // DeepSeek requires reasoning_content on every later tool-bearing request.
             .sendThinking(replayThinking)
             .parallelToolCalls(true)
+            // 请求体改写：把 fileid:// 占位块转换为 DeepSeek 官方 file 内容块
+            .httpClientBuilder(new DeepSeekFileBlockHttpClient.Builder())
             .timeout(Duration.ofMinutes(3));
         if (thinkingEnabled) {
             builder.reasoningEffort("high");

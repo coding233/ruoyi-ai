@@ -107,4 +107,12 @@ public interface IChatMessageService {
      * @param thinking  思维链内容，非思考消息传 null
      */
     void saveChatMessage(Long userId, Long sessionId, String content, String role, String modelName, String thinking);
+
+    /**
+     * 保存聊天消息（含思维链与备注）。
+     *
+     * @param remark 扩展信息，聊天附件场景存放 file_id 列表的 JSON 数组
+     */
+    void saveChatMessage(Long userId, Long sessionId, String content, String role, String modelName,
+                         String thinking, String remark);
 }

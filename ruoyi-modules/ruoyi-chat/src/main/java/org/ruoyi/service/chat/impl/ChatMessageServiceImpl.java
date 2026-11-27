@@ -1,6 +1,9 @@
 package org.ruoyi.service.chat.impl;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.langchain4j.data.message.AiMessage;
+import dev.langchain4j.data.message.TextContent;
 import dev.langchain4j.data.message.UserMessage;
 import org.ruoyi.common.chat.domain.bo.chat.ChatMessageBo;
 import org.ruoyi.common.chat.domain.vo.chat.ChatMessageVo;
@@ -15,6 +18,7 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.ruoyi.service.chat.IChatMessageService;
+import org.ruoyi.service.chat.impl.provider.deepseek.DeepSeekFileContent;
 import org.springframework.stereotype.Service;
 import org.ruoyi.mapper.chat.ChatMessageMapper;
 
@@ -158,11 +162,43 @@ public class ChatMessageServiceImpl implements IChatMessageService {
 
         for (ChatMessageVo chatMessageVo : voList) {
             switch (chatMessageVo.getRole()) {
-                case "user" -> chatMessageList.add(UserMessage.from(chatMessageVo.getContent()));
+                case "user" -> chatMessageList.add(buildUserMessage(chatMessageVo));
                 case "assistant" -> chatMessageList.add(AiMessage.from(chatMessageVo.getContent()));
             }
         }
         return chatMessageList;
+    }
+
+    private static final ObjectMapper FILE_REMARK_MAPPER = new ObjectMapper();
+
+    /**
+     * 还原历史用户消息中的文档引用。remarks 中保存的是 file_id 列表的 JSON 数组，
+     * 重建为带 fileid:// 占位块的消息，最终由 HTTP 层改写为 DeepSeek file 内容块。
+     */
+    private static UserMessage buildUserMessage(ChatMessageVo vo) {
+        List<String> fileIds = parseFileIds(vo.getRemark());
+        if (fileIds.isEmpty()) {
+            return UserMessage.from(vo.getContent());
+        }
+        List<dev.langchain4j.data.message.Content> parts = new ArrayList<>(fileIds.size() + 1);
+        parts.add(TextContent.from(vo.getContent()));
+        for (String fileId : fileIds) {
+            parts.add(DeepSeekFileContent.placeholder(fileId));
+        }
+        return UserMessage.from(parts);
+    }
+
+    private static List<String> parseFileIds(String remark) {
+        if (remark == null || !remark.trim().startsWith("[")) {
+            return List.of();
+        }
+        try {
+            return FILE_REMARK_MAPPER.readValue(remark, new TypeReference<List<String>>() {
+            });
+        } catch (Exception e) {
+            log.debug("忽略无效的聊天附件备注: {}", remark);
+            return List.of();
+        }
     }
 
 
@@ -202,6 +238,12 @@ public class ChatMessageServiceImpl implements IChatMessageService {
     @Override
     public void saveChatMessage(Long userId, Long sessionId, String content, String role, String modelName,
                                 String thinking) {
+        saveChatMessage(userId, sessionId, content, role, modelName, thinking, null);
+    }
+
+    @Override
+    public void saveChatMessage(Long userId, Long sessionId, String content, String role, String modelName,
+                                String thinking, String remark) {
         try {
             if (userId == null) {
                 log.warn("缺少用户ID，无法保存消息");
@@ -215,6 +257,7 @@ public class ChatMessageServiceImpl implements IChatMessageService {
             messageBo.setRole(role);
             messageBo.setModelName(modelName);
             messageBo.setThinking(thinking);
+            messageBo.setRemark(remark);
 
             insertByBo(messageBo);
             log.debug("保存聊天消息成功，角色: {}, 会话: {}", role, sessionId);
