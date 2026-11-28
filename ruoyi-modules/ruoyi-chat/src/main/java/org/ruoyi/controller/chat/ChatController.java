@@ -53,7 +53,14 @@ public class ChatController {
     public R<DeepSeekFileApi.UploadedFile> uploadChatFile(
         @RequestPart("file") MultipartFile file,
         @RequestParam("model") String model) {
-        return R.ok(chatFileService.upload(file, model));
+        try {
+            return R.ok(chatFileService.upload(file, model));
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            // 上传失败原因需要回传给前端（格式不支持、超出大小、厂商返回错误等）。
+            log.warn("聊天附件上传失败: model={} filename={} error={}", model,
+                file == null ? null : file.getOriginalFilename(), e.getMessage());
+            return R.fail(e.getMessage());
+        }
     }
 
 }
