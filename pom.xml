@@ -53,6 +53,9 @@
         <jackson-dataformat-xml.version>2.18.2</jackson-dataformat-xml.version>
         <!-- AI 相关依赖 -->
 
+        <!-- openJiuwen Core：官方 README 标注 0.1.18，但中央仓库/华为云镜像目前最高只发布到 0.1.17。
+             若已从源码构建安装 0.1.18（git clone + mvn clean install -DskipTests），把此属性改成 0.1.18 即可。 -->
+        <agent-core.version>0.1.17</agent-core.version>
         <langchain4j.version>1.17.2</langchain4j.version>
         <langchain4j.beta.version>1.17.2-beta27</langchain4j.beta.version>
         <langchain4j.community.version>1.17.0-beta27</langchain4j.community.version>
@@ -387,6 +390,13 @@
                 <version>${revision}</version>
             </dependency>
 
+            <!--  openJiuwen 引擎模块（可选引擎，默认不启用）  -->
+            <dependency>
+                <groupId>org.ruoyi</groupId>
+                <artifactId>ruoyi-openjiuwen</artifactId>
+                <version>${revision}</version>
+            </dependency>
+
             <!--  AI流程编排模块  -->
             <dependency>
                 <groupId>org.ruoyi</groupId>
@@ -416,6 +426,7 @@
         <module>ruoyi-common</module>
         <module>ruoyi-extend</module>
         <module>ruoyi-modules</module>
+        <module>ruoyi-openjiuwen</module>
     </modules>
     <packaging>pom</packaging>
 

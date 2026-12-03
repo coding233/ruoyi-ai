@@ -34,6 +34,12 @@ public class ChatRequest {
     private Long agentId;
 
     /**
+     * 对话引擎类型（langchain4j / openjiuwen）。
+     * 智能体模式优先取 agent_info.engine_type；普通对话模式由本字段指定，缺省为 langchain4j。
+     */
+    private String engineType;
+
+    /**
      * 对话消息
      */
     @NotEmpty(message = "对话消息不能为空")

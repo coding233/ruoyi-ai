@@ -51,6 +51,11 @@ public class SseEventDto implements Serializable {
     private Boolean done;
 
     /**
+     * 引擎标识：本次对话实际使用的 Agent 引擎（langchain4j / openjiuwen）
+     */
+    private String engine;
+
+    /**
      * 创建内容事件
      */
     public static SseEventDto content(String content) {
@@ -87,6 +92,17 @@ public class SseEventDto implements Serializable {
         return SseEventDto.builder()
             .event("error")
             .error(error)
+            .build();
+    }
+
+    /**
+     * 创建引擎标识事件：告诉前端本次对话实际由哪个引擎执行。
+     * 后端按 engine_type 分发，前端据此展示"由 openJiuwen 驱动"等标识。
+     */
+    public static SseEventDto engine(String engineType) {
+        return SseEventDto.builder()
+            .event("engine")
+            .engine(engineType)
             .build();
     }
 

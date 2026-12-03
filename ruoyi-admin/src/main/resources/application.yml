@@ -284,6 +284,13 @@ trace:
     # 错误信息最大字符长度（格式: "异常类名: 异常消息"），超过部分会被截断丢弃
     max-error-length: 1000
 
+--- # openJiuwen 引擎（全站默认；关闭后缺省对话自动回退 langchain4j，显式指定 openjiuwen 的请求会报错）
+openjiuwen:
+  enabled: true
+  otlp-endpoint: ""
+  context:
+    compression-threshold: 0.8
+
 --- # 分布式锁 lock4j 全局配置
 lock4j:
   # 获取分布式锁超时时间，默认为 3000 毫秒

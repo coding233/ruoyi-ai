@@ -96,6 +96,21 @@ public class AgentVo implements Serializable {
     private List<String> knowledgeNames;
 
     /**
+     * 引擎类型：langchain4j（默认）/ openjiuwen
+     */
+    private String engineType;
+
+    /**
+     * 编排模式：supervisor / react / team / swarm
+     */
+    private String orchestrationMode;
+
+    /**
+     * 自进化配置 JSON（P3 使用）
+     */
+    private String evolveConfig;
+
+    /**
      * 状态：0 正常 1 停用
      */
     @ExcelProperty(value = "状态")

@@ -2,9 +2,6 @@ package org.ruoyi.service.chat.impl;
 
 import cn.dev33.satoken.stp.StpUtil;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import dev.langchain4j.agentic.AgenticServices;
-import dev.langchain4j.agentic.supervisor.SupervisorAgent;
-import dev.langchain4j.agentic.supervisor.SupervisorResponseStrategy;
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.ChatMessage;
 import dev.langchain4j.data.message.PdfFileContent;
@@ -12,14 +9,12 @@ import dev.langchain4j.data.message.SystemMessage;
 import dev.langchain4j.data.message.TextContent;
 import dev.langchain4j.data.message.UserMessage;
 import dev.langchain4j.memory.chat.MessageWindowChatMemory;
-import dev.langchain4j.model.chat.ChatModel;
 import dev.langchain4j.model.chat.StreamingChatModel;
 import dev.langchain4j.model.chat.response.ChatResponse;
 import dev.langchain4j.model.chat.response.PartialThinking;
 import dev.langchain4j.model.chat.response.StreamingChatResponseHandler;
 import dev.langchain4j.rag.content.Content;
 import dev.langchain4j.rag.content.retriever.ContentRetriever;
-import dev.langchain4j.service.tool.ToolProvider;
 import dev.langchain4j.rag.AugmentationRequest;
 import dev.langchain4j.rag.AugmentationResult;
 import dev.langchain4j.rag.DefaultRetrievalAugmentor;
@@ -29,14 +24,6 @@ import dev.langchain4j.rag.query.Query;
 import lombok.RequiredArgsConstructor;
 import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
-import org.ruoyi.agent.ChartGenerationAgent;
-import org.ruoyi.agent.ChitChatAgent;
-import org.ruoyi.agent.EchartsAgent;
-import org.ruoyi.agent.SqlAgent;
-import org.ruoyi.agent.WebSearchAgent;
-import org.ruoyi.agent.tool.ExecuteSqlQueryTool;
-import org.ruoyi.agent.tool.QueryAllTablesTool;
-import org.ruoyi.agent.tool.QueryTableSchemaTool;
 import org.ruoyi.common.chat.base.ThreadContext;
 import org.ruoyi.common.chat.domain.dto.request.ChatRequest;
 import org.ruoyi.common.chat.domain.dto.request.WorkFlowRunner;
@@ -64,8 +51,6 @@ import org.ruoyi.domain.bo.vector.QueryVectorBo;
 import org.ruoyi.domain.vo.agent.AgentVo;
 import org.ruoyi.domain.vo.knowledge.KnowledgeInfoVo;
 import org.ruoyi.factory.ChatServiceFactory;
-import org.ruoyi.mcp.service.core.LangChain4jMcpToolProviderService;
-import org.ruoyi.observability.*;
 import org.ruoyi.service.agent.IAgentService;
 import org.ruoyi.service.chat.AbstractChatService;
 import org.ruoyi.service.chat.ChatSessionOwnershipGuard;
@@ -77,6 +62,8 @@ import org.ruoyi.service.retrieval.KnowledgeRetrievalService;
 import org.ruoyi.service.knowledge.retriever.CustomVectorRetriever;
 import org.ruoyi.argtrace.RagTraceNodeTypes;
 import org.ruoyi.argtrace.RagTracePayloadBuilder;
+import org.ruoyi.domain.agent.AgentTraceHandle;
+import org.ruoyi.service.agent.engine.AgentEngine;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
@@ -109,7 +96,7 @@ public class ChatServiceFacade implements IChatService {
 
     private static final ObjectMapper FILE_REMARK_MAPPER = new ObjectMapper();
 
-    static final String SAFE_CHAT_ERROR_MESSAGE = "对话处理失败，请稍后重试";
+    public static final String SAFE_CHAT_ERROR_MESSAGE = "对话处理失败，请稍后重试";
 
     private final IChatModelService chatModelService;
 
@@ -130,7 +117,8 @@ public class ChatServiceFacade implements IChatService {
 
     private final IAgentService agentService;
 
-    private final LangChain4jMcpToolProviderService langChain4jMcpToolProviderService;
+    /** 全部智能体引擎实现，按 type() 路由；P0 默认只有 Langchain4jAgentEngine */
+    private final List<AgentEngine> agentEngines;
 
     private final TraceRecordService traceRecordService;
 
@@ -178,6 +166,8 @@ public class ChatServiceFacade implements IChatService {
 
         // 智能体解析：传入 agentId 时按智能体绑定的模型覆盖 model 字段
         AgentVo agentVo = null;
+        AgentEngine agentEngine = null;
+        AgentEngine normalEngine = null;
         if (agentMode) {
             agentVo = agentService.queryById(chatRequest.getAgentId());
             if (agentVo == null) {
@@ -193,6 +183,12 @@ public class ChatServiceFacade implements IChatService {
                 }
                 chatRequest.setModel(agentModel.getModelName());
             }
+            // 在建立 SSE 连接之前校验引擎，避免配置错误时前端连接悬挂
+            agentEngine = resolveAgentEngine(agentVo);
+        } else {
+            // 普通对话：缺省引擎为 openJiuwen；仅显式传 engineType=langchain4j 时走内置实现。
+            // 前置校验引擎，避免引擎未启用时 SSE 连接悬挂。
+            normalEngine = resolveEngineByType(chatRequest.getEngineType());
         }
 
         if (StringUtils.isBlank(chatRequest.getModel())) {
@@ -215,6 +211,13 @@ public class ChatServiceFacade implements IChatService {
         // 对话和智能体模式共用按会话隔离的 SSE。
         SseEmitter emitter = sseEmitterManager.connect(String.valueOf(chatRequest.getSessionId()));
 
+        // 计算本次实际使用的引擎并写入 SSE 首帧（前端目前不消费该事件，保留用于排障）。
+        // 普通对话缺省为 openJiuwen，仅显式指定 langchain4j 时才走内置 handleModelChat。
+        String actualEngineType = agentEngine != null ? agentEngine.type()
+            : normalEngine != null ? normalEngine.type()
+            : AgentEngine.TYPE_OPENJIUWEN;
+        SseMessageUtils.sendEngine(String.valueOf(chatRequest.getSessionId()), actualEngineType);
+
         // 构建上下文消息列表（系统提示词 + 历史消息 + 当前用户消息）
         List<ChatMessage> contextMessages = buildContextMessages(chatRequest, agentVo, fileParsingSupported);
 
@@ -228,12 +231,20 @@ public class ChatServiceFacade implements IChatService {
         chatMessageService.saveChatMessage(userId, chatRequest.getSessionId(), chatRequest.getContent(),
             RoleType.USER.getName(), chatRequest.getModel(), null, serializeFileIds(chatRequest.getFileIds()));
 
-        TraceRunHandle traceRun = startRagTraceRun(chatRequest, userId);
+        AgentTraceHandle traceRun = startRagTraceRun(chatRequest, userId);
 
         // 智能体和普通对话互斥：有 agentId 为智能体，否则为普通模型对话。
         if (agentVo != null) {
-            log.info("处理智能体对话,会话:{},agentId:{}", chatRequest.getSessionId(), chatRequest.getAgentId());
-            return handleAgentChat(chatRequest, agentVo, traceRun);
+            log.info("处理智能体对话,会话:{},agentId:{},engine:{}", chatRequest.getSessionId(),
+                chatRequest.getAgentId(), agentEngine.type());
+            return agentEngine.stream(chatRequest, agentVo, traceRun);
+        }
+        // 普通对话缺省 openJiuwen 走 SPI；显式指定 langchain4j 时保留内置 handleModelChat
+        // （Langchain4jAgentEngine 的 SPI 实现是 Supervisor 智能体编排，不适用于单模型对话）。
+        if (normalEngine != null && !AgentEngine.TYPE_LANGCHAIN4J.equals(normalEngine.type())) {
+            log.info("处理普通对话,会话:{},模型:{},engine:{}", chatRequest.getSessionId(),
+                chatRequest.getModel(), normalEngine.type());
+            return normalEngine.stream(chatRequest, null, traceRun);
         }
         log.info("处理普通对话,会话:{},模型:{}", chatRequest.getSessionId(), chatRequest.getModel());
         return handleModelChat(chatRequest, traceRun);
@@ -259,7 +270,7 @@ public class ChatServiceFacade implements IChatService {
     /**
      * 普通对话模式：直接调用选定模型，不装配 Supervisor、MCP、Skills 或专业子 Agent。
      */
-    private SseEmitter handleModelChat(ChatRequest chatRequest, TraceRunHandle traceRun) {
+    private SseEmitter handleModelChat(ChatRequest chatRequest, AgentTraceHandle traceRun) {
         ChatModelVo chatModelVo = chatRequest.getChatModelVo();
         AbstractChatService chatService = chatServiceFactory.getOriginalService(chatModelVo.getProviderCode());
         StreamingChatModel streamingChatModel = chatService.buildStreamingChatModel(chatModelVo, chatRequest);
@@ -286,135 +297,36 @@ public class ChatServiceFacade implements IChatService {
     }
 
     /**
-     * 智能体对话模式：构建 Supervisor 多 Agent 编排并异步执行，结果通过 SSE 推送。
-     *
-     * @param chatRequest 聊天请求
-     * @param agentVo    智能体配置
+     * 按 agent_info.engine_type 选择引擎；空值兼容历史数据，统一回退 openJiuwen。
      */
-    private SseEmitter handleAgentChat(ChatRequest chatRequest, AgentVo agentVo, TraceRunHandle traceRun) {
-        ChatModelVo chatModelVo = chatRequest.getChatModelVo();
-
-        // 配置监督者模型：统一按 providerCode 走对应 AbstractChatService.buildChatModel，
-        // 兼容 ZhiPu/QianWen/Ollama/Dify/Coze/CustomApi 等非 OpenAI 协议；默认实现为 OpenAI 兼容。
-        AbstractChatService chatService = chatServiceFactory.getOriginalService(chatModelVo.getProviderCode());
-        ChatModel plannerModel = chatService.buildChatModel(chatModelVo);
-
-        Long userId = chatRequest.getUserId();
-        String sessionId = String.valueOf(chatRequest.getSessionId());
-
-        // Only explicitly configured legacy MCP tools are installed. The old implicit
-        // Playwright/filesystem fallback bypassed Harness leases and approvals.
-        ToolProvider toolProvider = null;
-        if (agentVo != null && agentVo.getMcpToolIds() != null && !agentVo.getMcpToolIds().isEmpty()) {
-            toolProvider = langChain4jMcpToolProviderService.getToolProvider(agentVo.getMcpToolIds());
-        }
-
-        // 构建子 Agent
-        var searchAgentBuilder = AgenticServices.agentBuilder(WebSearchAgent.class)
-            .chatModel(plannerModel)
-            .listener(new MyAgentListener());
-        if (toolProvider != null) {
-            searchAgentBuilder.toolProvider(toolProvider);
-        }
-        WebSearchAgent searchAgent = searchAgentBuilder.build();
-
-        // Disk skills previously exposed unrestricted run_shell_command. Coding skills now live
-        // behind the Harness catalog, policy engine, and per-call approval flow.
-        if (agentVo != null && agentVo.getSkillNames() != null
-            && !agentVo.getSkillNames().isEmpty()) {
-            log.warn("Legacy shell-backed skills are disabled; use the coding Harness skill runtime");
-        }
-
-        // 构建子 Agent 3: SqlAgent - 负责数据库查询
-        SqlAgent sqlAgent = AgenticServices.agentBuilder(SqlAgent.class)
-            .chatModel(plannerModel)
-            .tools(new QueryAllTablesTool(), new QueryTableSchemaTool(), new ExecuteSqlQueryTool())
-            .listener(new MyAgentListener())
-            .build();
-
-        // 构建子 Agent 4: ChartGenerationAgent - 负责图表生成
-        ChartGenerationAgent chartGenerationAgent = AgenticServices.agentBuilder(ChartGenerationAgent.class)
-            .chatModel(plannerModel)
-            .listener(new MyAgentListener())
-            .build();
-
-        // 构建子 Agent 5: EchartsAgent - 负责数据可视化（结合 SQL 查询生成 Echarts 图表）
-        EchartsAgent echartsAgent = AgenticServices.agentBuilder(EchartsAgent.class)
-            .chatModel(plannerModel)
-            .tools(new QueryAllTablesTool(), new QueryTableSchemaTool(), new ExecuteSqlQueryTool())
-            .listener(new MyAgentListener())
-            .build();
-
-        // 构建子 Agent 6: ChitChatAgent - 简单闲聊兜底,避免无子 Agent 可用时 supervisor 空转
-        ChitChatAgent chitChatAgent = AgenticServices.agentBuilder(ChitChatAgent.class)
-            .chatModel(plannerModel)
-            .build();
-
-        // 构建监督者 Agent - 管理多个子 Agent
-        var supervisorBuilder = AgenticServices.supervisorBuilder()
-            .chatModel(plannerModel)
-            .subAgents(searchAgent, sqlAgent, chartGenerationAgent, echartsAgent, chitChatAgent)
-            .supervisorContext("仅当请求是问候或简单闲聊、不需要任何数据、搜索、技能或图表时,才使用 chitChatAgent;"
-                + "其余情况必须使用对应的专业 Agent。"
-                + "数据库问数交给 SqlAgent；用户已提供完整数据时交给 ChartGenerationAgent。"
-                + "数据库转图表可交给 EchartsAgent；用户明确要求先查询再绘图时，先调用 SqlAgent，"
-                + "将其 SQL、筛选条件、单位、完整结果行和截断状态传给 ChartGenerationAgent。"
-                + "数据查询失败、为空或被截断时，返回限制说明，不得编造图表。"
-                + "图表生成后直接结束任务，保留最后结果的 echarts 代码块，不再调用闲聊 Agent 改写。")
-            .responseStrategy(SupervisorResponseStrategy.LAST);
-        SupervisorAgent supervisor = supervisorBuilder.build();
-
-        // 知识库增强：智能体绑定了知识库时，对 supervisor 输入做一次 RAG 增强（全程唯一一次检索）
-        String augmentedInput = augmentAgentInput(chatRequest, agentVo);
-        // 组装最终 prompt：系统提示词 → 多轮历史 → RAG 增强后的当前提问
-        StringBuilder promptBuilder = new StringBuilder();
-        if (agentVo != null && StringUtils.isNotBlank(agentVo.getSystemPrompt())) {
-            promptBuilder.append(agentVo.getSystemPrompt()).append("\n\n");
-        }
-        String historyText = formatHistoryMessages(chatRequest.getContextMessages(), chatRequest.getContent());
-        if (StringUtils.isNotBlank(historyText)) {
-            promptBuilder.append("以下是本次会话的历史对话，请结合上下文理解用户最新提问：\n")
-                .append(historyText).append("\n\n");
-        }
-        promptBuilder.append(augmentedInput);
-        String prompt = promptBuilder.toString();
-
-        // 异步执行 supervisor，避免阻塞 HTTP 请求线程导致 SSE 事件被缓冲
-        CompletableFuture.runAsync(() -> {
-            TraceStreamSpan llmSpan = null;
-            try (TraceScope ignored = openTraceScope(traceRun, userId)) {
-                llmSpan = startLlmCallSpan(traceRun, chatRequest, "handleAgentChat");
-                String result = supervisor.invoke(prompt);
-                SseMessageUtils.sendContent(sessionId, result);
-                SseMessageUtils.sendDone(sessionId);
-                // 保存助手回复到数据库（智能体对话为默认路径后，需在此落库以保留历史）
-                if (StringUtils.isNotBlank(result)) {
-                    chatMessageService.saveChatMessage(userId, chatRequest.getSessionId(),
-                        result, RoleType.ASSISTANT.getName(), chatRequest.getModel());
-                }
-                if (llmSpan != null) {
-                    llmSpan.finishSuccess(RagTracePayloadBuilder.streamOutputSummary(
-                        result == null ? 0 : result.length()));
-                }
-                finishTraceRun(traceRun, TraceConstants.STATUS_SUCCESS, null);
-            } catch (Exception e) {
-                if (llmSpan != null) {
-                    llmSpan.finishError(e);
-                }
-                finishTraceRun(traceRun, TraceConstants.STATUS_ERROR, e);
-                log.error("chat_operation operation=SUPERVISOR status=FAILED errorType={}", errorType(e));
-                SseMessageUtils.sendError(sessionId, SAFE_CHAT_ERROR_MESSAGE);
-            } finally {
-                if (llmSpan != null) {
-                    llmSpan.detach();
-                }
-                SseMessageUtils.completeConnection(sessionId);
-            }
-        });
-        return chatRequest.getEmitter();
+    private AgentEngine resolveAgentEngine(AgentVo agentVo) {
+        return resolveEngineByType(agentVo.getEngineType());
     }
 
-    private TraceRunHandle startRagTraceRun(ChatRequest chatRequest, Long userId) {
+    /**
+     * 按类型解析引擎。全局缺省为 openJiuwen（首页对话与未显式指定引擎的智能体均走该引擎）；
+     * 若 openjiuwen.enabled=false 导致缺省引擎未注册，回退 langchain4j 保证对话可用。
+     * 显式指定但不存在的引擎直接失败，避免静默降级到另一套引擎导致用户以为切换成功。
+     */
+    private AgentEngine resolveEngineByType(String type) {
+        if (StringUtils.isBlank(type)) {
+            return agentEngines.stream()
+                .filter(engine -> AgentEngine.TYPE_OPENJIUWEN.equals(engine.type()))
+                .findFirst()
+                .orElseGet(() -> agentEngines.stream()
+                    .filter(engine -> AgentEngine.TYPE_LANGCHAIN4J.equals(engine.type()))
+                    .findFirst()
+                    .orElseThrow(() -> new IllegalStateException("未注册任何对话引擎")));
+        }
+        String engineType = type.trim();
+        return agentEngines.stream()
+            .filter(engine -> engineType.equals(engine.type()))
+            .findFirst()
+            .orElseThrow(() -> new IllegalArgumentException("未找到对话引擎: " + engineType
+                + "，请确认 openjiuwen.enabled=true 或该引擎已注册"));
+    }
+
+    private AgentTraceHandle startRagTraceRun(ChatRequest chatRequest, Long userId) {
         if (!traceProperties.isEnabled()) {
             return null;
         }
@@ -438,18 +350,18 @@ public class ChatServiceFacade implements IChatService {
             log.warn("trace_persistence operation=START_RUN status=FAILED traceId={} errorType={}",
                 traceId, errorType(e));
         }
-        return new TraceRunHandle(traceId, startMillis, run.getBusinessId(), run.getTenantId());
+        return new AgentTraceHandle(traceId, startMillis, run.getBusinessId(), run.getTenantId());
     }
 
-    private TraceScope openTraceScope(TraceRunHandle traceRun, Long userId) {
+    private TraceScope openTraceScope(AgentTraceHandle traceRun, Long userId) {
         if (traceRun == null) {
             return null;
         }
-        return TraceContext.begin(traceRun.traceId, RagTraceNodeTypes.BUSINESS_TYPE_RAG_CHAT,
-            traceRun.businessId, userId, traceRun.tenantId);
+        return TraceContext.begin(traceRun.getTraceId(), RagTraceNodeTypes.BUSINESS_TYPE_RAG_CHAT,
+            traceRun.getBusinessId(), userId, traceRun.getTenantId());
     }
 
-    private TraceStreamSpan startLlmCallSpan(TraceRunHandle traceRun, ChatRequest chatRequest,
+    private TraceStreamSpan startLlmCallSpan(AgentTraceHandle traceRun, ChatRequest chatRequest,
                                              String methodName) {
         if (traceRun == null || StringUtils.isBlank(TraceContext.getTraceId())) {
             return null;
@@ -458,7 +370,7 @@ public class ChatServiceFacade implements IChatService {
         String nodeId = UUID.randomUUID().toString().replace("-", "");
         long startMillis = System.currentTimeMillis();
         TraceNode node = new TraceNode();
-        node.setTraceId(traceRun.traceId);
+        node.setTraceId(traceRun.getTraceId());
         node.setNodeId(nodeId);
         node.setParentNodeId(TraceContext.currentNodeId());
         node.setDepth(TraceContext.depth());
@@ -473,24 +385,24 @@ public class ChatServiceFacade implements IChatService {
         try {
             traceRecordService.startNode(node);
             TraceContext.pushNode(nodeId);
-            return new DefaultTraceStreamSpan(traceRecordService, traceProperties, traceRun.traceId, nodeId, startMillis);
+            return new DefaultTraceStreamSpan(traceRecordService, traceProperties, traceRun.getTraceId(), nodeId, startMillis);
         } catch (Exception e) {
             log.warn("trace_persistence operation=START_NODE status=FAILED traceId={} nodeId={} errorType={}",
-                traceRun.traceId, nodeId, errorType(e));
+                traceRun.getTraceId(), nodeId, errorType(e));
             return null;
         }
     }
 
-    private void finishTraceRun(TraceRunHandle traceRun, String status, Throwable error) {
-        if (traceRun == null || !traceRun.finished.compareAndSet(false, true)) {
+    private void finishTraceRun(AgentTraceHandle traceRun, String status, Throwable error) {
+        if (traceRun == null || !traceRun.markFinished()) {
             return;
         }
         try {
-            traceRecordService.finishRun(traceRun.traceId, status, traceErrorSummary(error),
-                new Date(), System.currentTimeMillis() - traceRun.startMillis);
+            traceRecordService.finishRun(traceRun.getTraceId(), status, traceErrorSummary(error),
+                new Date(), System.currentTimeMillis() - traceRun.getStartMillis());
         } catch (Exception e) {
             log.warn("trace_persistence operation=FINISH_RUN status=FAILED traceId={} errorType={}",
-                traceRun.traceId, errorType(e));
+                traceRun.getTraceId(), errorType(e));
         }
     }
 
@@ -500,22 +412,6 @@ public class ChatServiceFacade implements IChatService {
         } catch (Exception e) {
             log.warn("trace_context operation=RESOLVE_TENANT status=FAILED errorType={}", errorType(e));
             return null;
-        }
-    }
-
-    private static final class TraceRunHandle {
-
-        private final String traceId;
-        private final long startMillis;
-        private final String businessId;
-        private final String tenantId;
-        private final AtomicBoolean finished = new AtomicBoolean(false);
-
-        private TraceRunHandle(String traceId, long startMillis, String businessId, String tenantId) {
-            this.traceId = traceId;
-            this.startMillis = startMillis;
-            this.businessId = businessId;
-            this.tenantId = tenantId;
         }
     }
 
@@ -893,7 +789,7 @@ public class ChatServiceFacade implements IChatService {
      * 普通对话响应处理器：推送流式内容、保存助手消息并结束链路追踪。
      */
     private StreamingChatResponseHandler createModelChatResponseHandler(ChatRequest chatRequest,
-                                                                         TraceRunHandle traceRun,
+                                                                         AgentTraceHandle traceRun,
                                                                          TraceStreamSpan llmSpan) {
         String sessionId = String.valueOf(chatRequest.getSessionId());
         return new StreamingChatResponseHandler() {

@@ -149,6 +149,9 @@ public class AgentServiceImpl implements IAgentService {
         vo.setModelId(entity.getModelId());
         vo.setEnableThinking(entity.getEnableThinking());
         vo.setSystemPrompt(entity.getSystemPrompt());
+        vo.setEngineType(entity.getEngineType());
+        vo.setOrchestrationMode(entity.getOrchestrationMode());
+        vo.setEvolveConfig(entity.getEvolveConfig());
         vo.setStatus(entity.getStatus());
         vo.setRemark(entity.getRemark());
         vo.setCreateTime(entity.getCreateTime());

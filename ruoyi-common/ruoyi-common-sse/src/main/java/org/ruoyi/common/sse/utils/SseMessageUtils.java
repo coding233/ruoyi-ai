@@ -193,6 +193,16 @@ public class SseMessageUtils {
     }
 
     /**
+     * 向指定会话发送引擎标识事件
+     *
+     * @param sessionId 会话ID
+     * @param engine    引擎类型（langchain4j / openjiuwen）
+     */
+    public static void sendEngine(String sessionId, String engine) {
+        sendEvent(sessionId, SseEventDto.engine(engine));
+    }
+
+    /**
      * 发送错误事件
      *
      * @param userId 用户ID
